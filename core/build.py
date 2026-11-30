@@ -92,7 +92,8 @@ def gallery_thumb(src):
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.utime(out, (stamp, stamp))
     dims = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", out], capture_output=True, text=True).stdout
-    w, h = [int(line.split()[-1]) for line in dims.splitlines() if "pixel" in line]
+    # Only the "pixelWidth: N" / "pixelHeight: N" lines (the first line is the file's path).
+    w, h = [int(line.split()[-1]) for line in dims.splitlines() if line.strip().startswith(("pixelWidth:", "pixelHeight:"))]
     return f"/thumbs/{name}?v={int(os.path.getmtime(out))}", h > w * 0.85, name
 
 
@@ -169,6 +170,45 @@ def thumb_data_uri(src, pid):
             fh.write(key)
     with open(out, "rb") as fh:
         return "data:image/jpeg;base64," + base64.b64encode(fh.read()).decode()
+
+
+def card_svg(src, pid, frame):
+    """The cover for the panel's Card tab: a small JPEG inside a 16:10 SVG, framed as on
+    the board (the pane can draw an SVG but no plain image). Kept under the pane's
+    131,072-character limit; written to thumbs/<id>-card.svg."""
+    out = table_path("thumbs", pid + "-card.svg")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    st = os.stat(src)
+    key = f"v2|{src}|{st.st_mtime}|{st.st_size}|{json.dumps(frame, sort_keys=True)}"
+    keyfile = out + ".src"
+    if os.path.exists(out) and os.path.exists(keyfile) and open(keyfile).read() == key:
+        return
+    jpg = table_path("thumbs", pid + "-card.jpg")
+    for px, q in ((560, 62), (440, 55), (360, 50)):
+        subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(q), "-Z", str(px), src, "--out", jpg],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.getsize(jpg) * 4 / 3 < 120_000:
+            break
+    dims = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", jpg], capture_output=True, text=True).stdout
+    # Only the "pixelWidth: N" / "pixelHeight: N" lines (the first line is the file's path).
+    w, h = [int(line.split()[-1]) for line in dims.splitlines() if line.strip().startswith(("pixelWidth:", "pixelHeight:"))]
+    with open(jpg, "rb") as fh:
+        data = base64.b64encode(fh.read()).decode()
+    os.remove(jpg)
+    # The box is 1600 x 1000. As on the board: fill it (or fit it whole), zoomed, with
+    # x / y saying where the view sits in the distance it can travel.
+    f = frame or {}
+    s = (min if f.get("fit") else max)(1600 / w, 1000 / h) * (1 if f.get("fit") else f.get("zoom", 1))
+    dw, dh = w * s, h * s
+    x = (1600 - dw) * f.get("x", 50) / 100 if not f.get("fit") else (1600 - dw) / 2
+    y = (1000 - dh) * f.get("y", 50) / 100 if not f.get("fit") else (1000 - dh) / 2
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">'
+           f'<rect width="1600" height="1000" fill="#101215"/>'
+           f'<image x="{x:.1f}" y="{y:.1f}" width="{dw:.1f}" height="{dh:.1f}" href="data:image/jpeg;base64,{data}"/></svg>')
+    with open(out, "w") as fh:
+        fh.write(svg)
+    with open(keyfile, "w") as fh:
+        fh.write(key)
 
 
 def first_commit(folder):
@@ -263,6 +303,8 @@ def main():
         f = framing.get(p["id"])
         if f and src and f.get("key") == p["imageKey"]:
             p["frame"] = {"x": f["x"], "y": f["y"], "zoom": f["zoom"], "fit": bool(f.get("fit"))}
+        if src:
+            card_svg(src, p["id"], p.get("frame"))
         gallery = [gallery_thumb(g) for g in gallery_sources(folder, src)] if src and folder else []
         p["gallery"] = [{"src": url, "tall": tall} for url, tall, _ in gallery]
         used.update(name for _, _, name in gallery)

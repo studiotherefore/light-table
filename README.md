@@ -54,7 +54,7 @@ LIGHT_TABLE_HOME=demo/table python3 core/open.py
 
 Then ask: **"Set up StudioWall."** The agent asks which folder holds your projects, reads each one's README / CLAUDE.md / handoff notes, drafts an entry for each (anything it guessed is marked "unconfirmed"), lets you correct the list, and opens the board.
 
-Optional: **one row of buttons above the prompt** (Open, App, Local, Live, Board, Hide, plus the decisions list). Its Local button starts a stopped dev server. This uses an early-access Claude Code API that still changes. See [claude/panel/README.md](claude/panel/README.md).
+Optional: **one row of buttons above the prompt** (Open, App, Local, Live, Card, Board, Hide, plus the decisions list). Its Local button starts a stopped dev server; Card shows the project's board card in a side-panel tab, with a box for your note. This uses an early-access Claude Code API that still changes. See [claude/panel/README.md](claude/panel/README.md).
 
 ## Codex
 

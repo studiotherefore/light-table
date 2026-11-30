@@ -22,5 +22,7 @@ places.json
 notes.json
 framing.json
 .studio-sync
+# Personal screenshot folders kept beside the repo
+/* screenshots/
 # The demo board shows one invented note
 !demo/table/notes.json

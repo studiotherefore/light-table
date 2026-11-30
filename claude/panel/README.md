@@ -8,6 +8,7 @@ One row above the prompt in every Claude Code session.
 - **Next:** the next step, shortened to fit
 - **Open**, **App**, **Local**, **Live**: one button per way into the project, each shown only when the project has it. **Open** opens the record's hand-set `open`, **App** launches the built app, **Live** opens the deployed site. **Local** opens the local page; while its server is down it's the bright button, and pressing it asks Claude to start the server and opens the page once it answers
 - **Update**: only while no nightly sweep has run in the last two days (none set up, or one that stalled). It runs the `light-table-wrap-up` skill. With the sweep running, nothing else is needed and the button stays out of the way
+- **Card**: opens the project's board card as a tab in the desktop app's side panel (press again to close it): the framed cover, status, now, next step, your calls, About, your note (saved through the board's server), **Open the board** and the live site. Minimized to a widget it shows just the name and next step
 - **⠿** (Board): rebuilds the board, starts its server if needed, opens it
 - **Hide** (**–** in a narrow window): folds the row down to a small **∴ StudioWall**
 

@@ -12,6 +12,13 @@ const appRunning = atom({ plugin: 'light-table-panel', key: 'appRunning' } as co
 const decisionsOpen = atom({ plugin: 'light-table-panel', key: 'decisionsOpen' } as const, false)
 const sweepFresh = atom({ plugin: 'light-table-panel', key: 'sweepFresh' } as const, true)
 const isCollapsed = atom({ plugin: 'light-table-panel', key: 'isCollapsed' } as const, false)
+const cardTick = atom({ plugin: 'light-table-panel', key: 'cardTick' } as const, 0)
+
+// The Card tab: the project's board card in a pane (a tab in the desktop app's side panel).
+const CARD = 'card'
+const LABEL: Record<string, string> = { active: 'Active', waiting: 'Waiting', paused: 'Paused', dormant: 'Dormant' }
+const ACCENT = '#93a6ff'
+const CALL = '#a598e6'
 
 // Set when a restart has been asked for during the current outage; cleared as soon
 // as the server is seen running again, so the next outage gets its own restart.
@@ -119,6 +126,27 @@ function wrapText(): string {
     `Update StudioWall for this session: run the light-table-wrap-up skill` +
     (table ? ` (table folder: ${table.home}; run its scripts with LIGHT_TABLE_HOME set to that).` : '.')
   )
+}
+
+/** Start the board's small local server if it isn't running (it saves drags, notes and the rest). */
+async function ensureBoardServer($: any) {
+  if (!table) table = await loadTable($)
+  if (!table) throw new Error('StudioWall isn’t set up yet.')
+  const up = await $.process.run(['/usr/sbin/lsof', '-nP', `-iTCP:${table.port}`, '-sTCP:LISTEN', '-t'], { timeoutMs: 5000 })
+  if (up.stdout.trim()) return
+  // open.py --no-open builds the page and starts its server, without opening the browser.
+  const r = await $.process.run(['/usr/bin/python3', `${table.core}/open.py`, '--no-open'], { timeoutMs: 90_000, env: { LIGHT_TABLE_HOME: table.home } })
+  if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout).trim().split('\n').pop() || 'the board server didn’t start.')
+}
+
+/** The person's own note on a project, as the board keeps it (notes.json, written only by the board's server). */
+async function readNote($: any, id: string): Promise<{ text: string; updated?: string } | null> {
+  if (!table) return null
+  try {
+    return JSON.parse(await $.fs.read(`${table.home}/notes.json`))[id] ?? null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -273,6 +301,13 @@ export const register: Register = (on, options) => {
       const cur = await read($, project)
       sendToClaude($, wrapText(), cur ? `Updating ${cur.name} on StudioWall…` : 'Adding this folder to StudioWall…')
     }
+    // Card opens the project's board card as a pane, or closes it if it's open.
+    const toggleCard = async () => {
+      if ((await $.ui.panes()).some((pane: any) => pane.id === CARD)) return $.ui.close({ id: CARD })
+      const cur = await read($, project)
+      const opened = await $.ui.open({ id: CARD, title: cur?.name ?? 'Card' })
+      if (!opened.isPlaced) $.ui.toast(`StudioWall: the card can't show here yet (${opened.reason}).`)
+    }
 
     // Draw this row, then whatever other plugins put above the prompt underneath,
     // so neither hides the other. No gap between the two: the app's own slot comes
@@ -326,7 +361,7 @@ export const register: Register = (on, options) => {
     const ways = [p.open && 'Open', p.app && 'App', p.server && 'Local', p.liveUrl && 'Live'].filter(Boolean) as string[]
     const countText = decisions > 0 ? `${decisions} decision${decisions === 1 ? '' : 's'}` : ''
     const rowPt = 28 + 20 + p.name.length * 8.5 + (decisions > 0 ? 16 + countText.length * 7.5 + 14 : 0)
-      + 16 + ways.reduce((n, w) => n + w.length * 7.5 + 24 + 8, 0) + (showUpdate ? 45 + 8 : 0) + 26 + 8 + 34
+      + 16 + ways.reduce((n, w) => n + w.length * 7.5 + 24 + 8, 0) + (showUpdate ? 45 + 8 : 0) + 46 + 26 + 8 + 34
     const room = cols * 9
     const hideLabel = room >= rowPt ? 'Hide' : '\u2013'
     // Narrower still: the count drops its word ("1 ›") so the title is never cut.
@@ -356,6 +391,7 @@ export const register: Register = (on, options) => {
           {p.server && <Button key="local" label="Local" variant={s === 'down' ? 'primary' : 'secondary'} onPress={openLocal} />}
           {p.liveUrl && <Button key="live" label="Live" variant="secondary" onPress={openLive} />}
           {showUpdate && <Button key="wrap" label="Update" plain dimColor onPress={wrap} />}
+          <Button key="card" label="Card" plain dimColor onPress={toggleCard} />
           <Button key="board" label={"\u283f"} plain dimColor onPress={openBoard} />
           <Button key="hide" label={hideLabel} plain dimColor onPress={() => update($, isCollapsed, () => true)} />
         </Box>
@@ -375,6 +411,103 @@ export const register: Register = (on, options) => {
         ))}
         {p.nextStep && <Box marginTop={1}><Text dimColor wrap="wrap">Next: {p.nextStep}</Text></Box>}
         <Box marginTop={1}>{row}</Box>
+      </Box>
+    )
+  })
+
+  // The Card tab: the project's board card, beside the chat. Cover (framed as on the
+  // board), where it stands, the next step, your calls, what it is, and your note.
+  on('ui.render', { component: 'Pane', requestId: CARD }, async ($, e) => {
+    const els: any = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Link } = els
+    await read($, cardTick)
+    const p = await read($, project)
+    if (!p) return <Text dimColor>This folder isn't on StudioWall.</Text>
+    const s = await read($, server)
+    const line = [
+      LABEL[p.status] ?? p.status,
+      p.lastWorked && `last worked ${p.lastWorked}`,
+      p.server && (s === 'up' ? 'server running' : s === 'down' ? 'server stopped' : null),
+    ].filter(Boolean).join(' · ')
+
+    // Minimized to a widget: just enough to read at a glance.
+    if (e.props.placement === 'widget') {
+      return (
+        <Box flexDirection="column">
+          <Text bold>∴{" "}{p.name}</Text>
+          {p.nextStep && <Text dimColor wrap="truncate">Next: {p.nextStep}</Text>}
+        </Box>
+      )
+    }
+
+    // The board writes a small framed cover per project (build.py, thumbs/<id>-card.svg).
+    if (!table) table = await loadTable($)
+    let cover: string | null = null
+    if (els.Svg && table) {
+      try { cover = await $.fs.read(`${table.home}/thumbs/${p.id}-card.svg`) } catch {}
+    }
+    const note = await readNote($, p.id)
+    const saveNote = async (text: string) => {
+      try {
+        await ensureBoardServer($)
+        const r = await $.process.run(['/usr/bin/curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', '-X', 'POST',
+          '-H', 'Content-Type: application/json', '--data-binary', JSON.stringify({ id: p.id, text }),
+          `${table!.boardUrl}api/note`], { timeoutMs: 60_000 })
+        if (r.stdout.trim() !== '200') throw new Error(`the board answered ${r.stdout.trim() || 'nothing'}`)
+        $.ui.toast(text.trim() ? 'Note saved to StudioWall.' : 'Note cleared.')
+        await update($, cardTick, n => n + 1)
+      } catch (err: any) {
+        $.ui.toast(`StudioWall: the note didn't save. ${err?.message ?? ''}`.trim())
+      }
+    }
+    const { Svg } = els
+    const about = (p.about || p.summary || '').split(/\n\s*\n/).filter(Boolean)
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        {cover && <Svg source={cover} alt={`Screenshot of ${p.name}`} />}
+        <Box flexDirection="column">
+          <Text bold>{p.name}</Text>
+          {p.kind && <Text dimColor>{p.kind}</Text>}
+          <Text dimColor>{line}</Text>
+        </Box>
+        {p.now && <Text wrap="wrap">{p.now}</Text>}
+        {p.nextStep && (
+          <Box flexDirection="column">
+            <Text color={ACCENT} bold>Next</Text>
+            <Text wrap="wrap">{p.nextStep}</Text>
+          </Box>
+        )}
+        {p.calls?.length > 0 && (
+          <Box flexDirection="column">
+            <Text color={CALL} bold>Your calls</Text>
+            {p.calls.map((c, i) => (
+              <Box key={`call-${i}`} flexDirection="row" gap={1}>
+                <Text color={CALL}>·</Text>
+                <Text wrap="wrap">{c}</Text>
+              </Box>
+            ))}
+          </Box>
+        )}
+        {about.length > 0 && (
+          <Box flexDirection="column" gap={1}>
+            <Text dimColor bold>About</Text>
+            {about.map((t, i) => <Text key={`about-${i}`} dimColor wrap="wrap">{t}</Text>)}
+          </Box>
+        )}
+        <Box flexDirection="column">
+          <Text dimColor bold>Your notes</Text>
+          <Input key="note" rows={4} value={note?.text ?? ''} placeholder="Your notes on this project" submitLabel="save" onSubmit={saveNote} />
+          {note?.updated && <Text dimColor>Saved {note.updated}</Text>}
+        </Box>
+        <Box flexDirection="row" gap={1}>
+          <Button key="card-board" label="Open the board" variant="secondary" onPress={async () => {
+            try { await ensureBoardServer($); await $.process.run(['/usr/bin/open', table!.boardUrl]) } catch (err: any) {
+              $.ui.toast(`StudioWall: couldn't open the board. ${err?.message ?? ''}`.trim())
+            }
+          }} />
+          {p.liveUrl && <Link key="card-live" href={p.liveUrl} label="Live site" />}
+        </Box>
       </Box>
     )
   })

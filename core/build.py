@@ -15,6 +15,7 @@ import datetime
 import base64
 import hashlib
 import glob
+import shutil
 import subprocess
 from urllib.parse import quote
 
@@ -81,6 +82,41 @@ def gallery_sources(folder, main_src):
     return [p for _, p in sorted(hits, reverse=True)[:GALLERY_MAX]]
 
 
+HAVE_SIPS = shutil.which("sips") is not None
+
+
+def to_jpeg(src, out, px, quality):
+    """Write src as a JPEG whose longer side is px (scaled up or down, as sips -Z does).
+
+    On a Mac this is sips, which ships with macOS. Elsewhere (the demo site is built
+    on a Linux runner) it falls back to Pillow, which only that build installs.
+    """
+    if HAVE_SIPS:
+        subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(quality), "-Z", str(px), src, "--out", out],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    from PIL import Image
+    with Image.open(src) as im:
+        im = im.convert("RGBA")
+        scale = px / max(im.size)
+        im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.LANCZOS)
+        flat = Image.new("RGB", im.size, "white")
+        flat.paste(im, mask=im.getchannel("A"))
+        flat.save(out, "JPEG", quality=quality)
+
+
+def pixel_size(path):
+    """(width, height) of an image."""
+    if HAVE_SIPS:
+        dims = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path], capture_output=True, text=True).stdout
+        # Only the "pixelWidth: N" / "pixelHeight: N" lines (the first line is the file's path).
+        w, h = [int(line.split()[-1]) for line in dims.splitlines() if line.strip().startswith(("pixelWidth:", "pixelHeight:"))]
+        return w, h
+    from PIL import Image
+    with Image.open(path) as im:
+        return im.size
+
+
 def gallery_thumb(src):
     """A 720px JPEG of src in thumbs/, served by server.py at /thumbs/<name>; returns (url, is_tall)."""
     name = "g-" + hashlib.md5(src.encode()).hexdigest()[:12] + ".jpg"
@@ -88,12 +124,9 @@ def gallery_thumb(src):
     os.makedirs(os.path.dirname(out), exist_ok=True)
     stamp = os.path.getmtime(src)  # same rule as thumb_data_uri: remake on any change
     if not os.path.exists(out) or os.path.getmtime(out) != stamp:
-        subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", "720", src, "--out", out],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        to_jpeg(src, out, 720, 70)
         os.utime(out, (stamp, stamp))
-    dims = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", out], capture_output=True, text=True).stdout
-    # Only the "pixelWidth: N" / "pixelHeight: N" lines (the first line is the file's path).
-    w, h = [int(line.split()[-1]) for line in dims.splitlines() if line.strip().startswith(("pixelWidth:", "pixelHeight:"))]
+    w, h = pixel_size(out)
     return f"/thumbs/{name}?v={int(os.path.getmtime(out))}", h > w * 0.85, name
 
 
@@ -149,7 +182,7 @@ def choose_image(p, folder):
 
 
 def thumb_data_uri(src, pid):
-    """Shrink a screenshot to a 720px JPEG with macOS sips and return it as a data URI.
+    """Shrink a screenshot to a 720px JPEG and return it as a data URI.
 
     Embedding keeps the dashboard self-contained, so it renders anywhere
     (the app's browser pane, a published page) without reaching the folders.
@@ -163,9 +196,7 @@ def thumb_data_uri(src, pid):
     keyfile = out + ".src"
     old = open(keyfile).read() if os.path.exists(keyfile) else None
     if not os.path.exists(out) or old != key:
-        subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70",
-                        "-Z", "720", src, "--out", out],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        to_jpeg(src, out, 720, 70)
         with open(keyfile, "w") as fh:
             fh.write(key)
     with open(out, "rb") as fh:
@@ -185,13 +216,10 @@ def card_svg(src, pid, frame):
         return
     jpg = table_path("thumbs", pid + "-card.jpg")
     for px, q in ((560, 62), (440, 55), (360, 50)):
-        subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(q), "-Z", str(px), src, "--out", jpg],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        to_jpeg(src, jpg, px, q)
         if os.path.getsize(jpg) * 4 / 3 < 120_000:
             break
-    dims = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", jpg], capture_output=True, text=True).stdout
-    # Only the "pixelWidth: N" / "pixelHeight: N" lines (the first line is the file's path).
-    w, h = [int(line.split()[-1]) for line in dims.splitlines() if line.strip().startswith(("pixelWidth:", "pixelHeight:"))]
+    w, h = pixel_size(jpg)
     with open(jpg, "rb") as fh:
         data = base64.b64encode(fh.read()).decode()
     os.remove(jpg)

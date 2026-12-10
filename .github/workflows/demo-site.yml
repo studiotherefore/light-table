@@ -24,10 +24,15 @@ concurrency:
 
 jobs:
   build:
-    # macOS: build.py makes the thumbnails with sips.
-    runs-on: macos-latest
+    # Linux, not macOS: macOS runners can sit in GitHub's queue until the job is cancelled.
+    # Without sips, build.py makes the thumbnails with Pillow, installed only here.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - run: python3 -m pip install pillow
       - run: python3 demo/export-site.py _site
       - uses: actions/upload-pages-artifact@v4
         with:
